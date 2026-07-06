@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Timetable · Timetable{% endblock %}
+
+{% block content %}
+<h1>Generated timetables</h1>
+
+{% if not classes_view %}
+  <p class="empty-state">{{ message }}</p>
+  <div class="empty-state__actions">
+    <a class="btn" href="{{ url_for('subjects_page') }}">Add subjects</a>
+    <a class="btn" href="{{ url_for('classes_page') }}">Add classes</a>
+  </div>
+{% else %}
+  {% for cls in classes_view %}
+    <section class="timetable-section">
+      <h2>{{ cls.name }}</h2>
+      <div class="timetable-wrapper">
+        <table class="timetable">
+          <thead>
+            <tr>
+              <th class="timetable__time">Time</th>
+              {% for day in days %}
+                <th>{{ day }}</th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in cls.rows %}
+              {% if row.type == "period" %}
+                <tr>
+                  <td class="timetable__time">
+                    <span class="timetable__period-num">Period {{ row.number }}</span>
+                    <span class="timetable__period-range">{{ row.start }} – {{ row.end }}</span>
+                  </td>
+                  {% for cell in row.cells %}
+                    <td class="timetable__cell">{{ cell }}</td>
+                  {% endfor %}
+                </tr>
+              {% else %}
+                <tr class="timetable__lunch">
+                  <td class="timetable__time">
+                    <span class="timetable__period-num">Lunch</span>
+                    <span class="timetable__period-range">{{ row.start }} – {{ row.end }}</span>
+                  </td>
+                  <td colspan="{{ days|length }}" class="timetable__lunch-cell">Lunch break</td>
+                </tr>
+              {% endif %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endfor %}
+{% endif %}
+{% endblock %}

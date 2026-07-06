@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Classes · Timetable{% endblock %}
+
+{% block content %}
+<h1>Classes</h1>
+<p class="subtitle">Each class gets its own timetable when you generate.</p>
+
+<form method="POST" class="card form form--inline">
+  <div class="form__field">
+    <label for="name">Class name</label>
+    <input type="text" id="name" name="name" placeholder="e.g. 4A" required>
+  </div>
+  <button type="submit" class="btn btn--primary">Add class</button>
+</form>
+
+{% if classes %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Class</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in classes %}
+        <tr>
+          <td>{{ c.name }}</td>
+          <td class="data-table__action">
+            <form method="POST" action="{{ url_for('delete_class', class_id=c.id) }}">
+              <button type="submit" class="btn btn--danger btn--small">Remove</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  <p class="empty-state">No classes yet. Add one using the form above.</p>
+{% endif %}
+{% endblock %}

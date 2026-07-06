@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="hero">
+  <h1>Generate weekly timetables for your classes.</h1>
+  <p class="hero__lead">
+    Add subjects, configure your schedule, and produce conflict-free timetables
+    for multiple classes in seconds.
+  </p>
+
+  <div class="stat-row">
+    <div class="stat-card">
+      <div class="stat-card__number">{{ subject_count }}</div>
+      <div class="stat-card__label">Subjects</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-card__number">{{ class_count }}</div>
+      <div class="stat-card__label">Classes</div>
+    </div>
+  </div>
+
+  <div class="hero__cta">
+    <a class="btn" href="{{ url_for('subjects_page') }}">Manage subjects</a>
+    <a class="btn btn--primary" href="{{ url_for('timetable_page') }}">Generate timetable</a>
+  </div>
+</section>
+
+<section class="how-it-works">
+  <h2>How it works</h2>
+  <ol class="steps">
+    <li>Add subjects with their teacher and lessons-per-week.</li>
+    <li>Add the classes that need their own timetable.</li>
+    <li>Adjust the schedule settings (period length, breaks, lunch).</li>
+    <li>Generate. All classes get a conflict-free schedule in one go.</li>
+  </ol>
+</section>
+{% endblock %}

@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Subjects · Timetable{% endblock %}
+
+{% block content %}
+<h1>Subjects</h1>
+<p class="subtitle">Add the subjects that should appear in the weekly schedule.</p>
+
+<form method="POST" class="card form form--inline">
+  <div class="form__field">
+    <label for="name">Subject name</label>
+    <input type="text" id="name" name="name" placeholder="e.g. Mathematics" required>
+  </div>
+  <div class="form__field">
+    <label for="teacher">Teacher</label>
+    <input type="text" id="teacher" name="teacher" placeholder="e.g. Mr. Nowak" required>
+  </div>
+  <div class="form__field form__field--narrow">
+    <label for="lessons">Lessons per week</label>
+    <input type="number" id="lessons" name="lessons_per_week" min="1" max="5" value="3" required>
+  </div>
+  <button type="submit" class="btn btn--primary">Add subject</button>
+</form>
+
+{% if subjects %}
+  <table class="data-table">
+    <thead>
+      <tr>
+        <th>Subject</th>
+        <th>Teacher</th>
+        <th>Lessons/week</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in subjects %}
+        <tr>
+          <td>{{ s.name }}</td>
+          <td>{{ s.teacher }}</td>
+          <td>{{ s.lessons_per_week }}</td>
+          <td class="data-table__action">
+            <form method="POST" action="{{ url_for('delete_subject', subject_id=s.id) }}">
+              <button type="submit" class="btn btn--danger btn--small">Remove</button>
+            </form>
+          </td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+{% else %}
+  <p class="empty-state">No subjects yet. Add one using the form above.</p>
+{% endif %}
+{% endblock %}

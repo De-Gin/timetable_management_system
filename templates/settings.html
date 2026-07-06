@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Settings · Timetable{% endblock %}
+
+{% block content %}
+<h1>Schedule settings</h1>
+<p class="subtitle">These values shape how the timetable is generated for every class.</p>
+
+<form method="POST" class="card form form--stacked">
+  <div class="form__field">
+    <label for="start_time">Start time</label>
+    <input type="time" id="start_time" name="start_time" value="{{ settings.start_time }}" required>
+  </div>
+
+  <div class="form__field">
+    <label for="period_duration">Period duration (minutes)</label>
+    <input type="number" id="period_duration" name="period_duration"
+           value="{{ settings.period_duration }}" min="15" max="120" required>
+  </div>
+
+  <div class="form__field">
+    <label for="break_duration">Break duration (minutes)</label>
+    <input type="number" id="break_duration" name="break_duration"
+           value="{{ settings.break_duration }}" min="0" max="60" required>
+  </div>
+
+  <div class="form__field">
+    <label for="lunch_period">Lunch after period</label>
+    <input type="number" id="lunch_period" name="lunch_period"
+           value="{{ settings.lunch_period }}" min="1" max="10" required>
+  </div>
+
+  <div class="form__field">
+    <label for="lunch_duration">Lunch duration (minutes)</label>
+    <input type="number" id="lunch_duration" name="lunch_duration"
+           value="{{ settings.lunch_duration }}" min="15" max="120" required>
+  </div>
+
+  <button type="submit" class="btn btn--primary">Save settings</button>
+</form>
+{% endblock %}
