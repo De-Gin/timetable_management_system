@@ -13,7 +13,13 @@
 {% else %}
   {% for cls in classes_view %}
     <section class="timetable-section">
-      <h2>{{ cls.name }}</h2>
+      <div class="timetable-section__header">
+        <h2>{{ cls.name }}</h2>
+        <a class="btn btn--small" href="{{ url_for('timetable_ics', class_name=cls.name) }}"
+           title="Download as iCalendar file (opens in Google Calendar, Apple Calendar, Outlook…)">
+          Download .ics
+        </a>
+      </div>
       <div class="timetable-wrapper">
         <table class="timetable">
           <thead>

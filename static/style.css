@@ -248,6 +248,13 @@ main { padding: 2rem 0 3rem; }
 
 /* ---------- Timetable ---------- */
 .timetable-section { margin-bottom: 2.5rem; }
+.timetable-section__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+.timetable-section__header h2 { margin: 0; }
 .timetable-wrapper { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 
 .timetable {

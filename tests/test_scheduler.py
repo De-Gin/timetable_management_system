@@ -2,11 +2,17 @@
 
 import pytest
 
-from scheduler import ScheduleSettings, Subject, TimetableGenerator
+from scheduler import ScheduleSettings, SchedulingError, Subject, TimetableGenerator
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
 
 
 @pytest.fixture
 def basic_subjects():
+    """A well-formed subject set — each teacher owns one subject."""
     return [
         Subject("Math", "Mr. Smith", 5),
         Subject("English", "Mrs. Jones", 4),
@@ -26,6 +32,21 @@ def generator():
     ))
 
 
+def _flatten(schedule):
+    """Flatten a 2D schedule into a linear list of filled cells."""
+    return [cell for day in schedule for cell in day if cell]
+
+
+def _subject_name(cell):
+    """Extract the subject name from a rendered cell like 'Math (Mr. Smith)'."""
+    return cell.split(" (")[0]
+
+
+# ---------------------------------------------------------------------------
+# Edge cases
+# ---------------------------------------------------------------------------
+
+
 def test_empty_inputs_return_empty_dict(generator):
     assert generator.generate([], ["4A"]) == {}
     assert generator.generate([Subject("Math", "Mr. Smith", 5)], []) == {}
@@ -41,49 +62,99 @@ def test_periods_per_day_handles_uneven_distribution(generator):
     assert generator.calculate_periods_per_day(subjects) == 2
 
 
+# ---------------------------------------------------------------------------
+# Solver correctness
+# ---------------------------------------------------------------------------
+
+
 def test_generate_produces_one_timetable_per_class(generator, basic_subjects):
     timetables = generator.generate(basic_subjects, ["4A", "4B", "4C"])
     assert set(timetables.keys()) == {"4A", "4B", "4C"}
 
 
-def test_each_subject_appears_the_correct_number_of_times(generator, basic_subjects):
-    timetables = generator.generate(basic_subjects, ["4A"])
-    schedule = timetables["4A"]
-    flat = [cell for day in schedule for cell in day if cell]
-
-    counts = {s.name: 0 for s in basic_subjects}
-    for cell in flat:
-        for s in basic_subjects:
-            if cell.startswith(s.name):
-                counts[s.name] += 1
-                break
-
-    for s in basic_subjects:
-        assert counts[s.name] == s.lessons_per_week, (
-            f"Expected {s.lessons_per_week} lessons of {s.name}, got {counts[s.name]}"
-        )
-
-
-def test_avoids_immediate_repetition_when_possible(generator, basic_subjects):
-    """A subject should not appear in the immediately previous slot when other
-    options exist. We don't enforce this hard — the algorithm falls back if
-    no candidates remain — but in this scenario there are always options."""
-    timetables = generator.generate(basic_subjects, ["4A"])
-    schedule = timetables["4A"]
-    flat = [cell for day in schedule for cell in day if cell]
-    for i in range(1, len(flat)):
-        assert flat[i] != flat[i - 1], f"Found repeat at position {i}: {flat[i]}"
-
-
-def test_parallel_classes_have_different_schedules(generator, basic_subjects):
+def test_lesson_counts_are_exact(generator, basic_subjects):
+    """Each subject must appear exactly `lessons_per_week` times per class."""
     timetables = generator.generate(basic_subjects, ["4A", "4B"])
-    assert timetables["4A"] != timetables["4B"]
+    for class_name, schedule in timetables.items():
+        cells = _flatten(schedule)
+        counts = {}
+        for cell in cells:
+            name = _subject_name(cell)
+            counts[name] = counts.get(name, 0) + 1
+        for subject in basic_subjects:
+            assert counts.get(subject.name, 0) == subject.lessons_per_week, (
+                f"Class {class_name}: expected {subject.lessons_per_week} "
+                f"{subject.name}, got {counts.get(subject.name, 0)}"
+            )
 
 
-def test_same_class_name_produces_reproducible_output(basic_subjects):
+def test_no_consecutive_repetition(generator, basic_subjects):
+    """CP-SAT enforces this as a hard constraint — no consecutive same subject."""
+    timetables = generator.generate(basic_subjects, ["4A", "4B"])
+    for schedule in timetables.values():
+        for day in schedule:
+            for i in range(1, len(day)):
+                if day[i] and day[i - 1]:
+                    assert _subject_name(day[i]) != _subject_name(day[i - 1]), (
+                        f"Consecutive repeat found: {day[i - 1]} then {day[i]}"
+                    )
+
+
+def test_no_teacher_conflict_across_parallel_classes(generator):
+    """
+    Constraint 3: two classes cannot share a teacher at the same (day, period).
+    We use shared teachers to make the constraint non-trivial.
+    """
+    subjects = [
+        Subject("Math", "Ms. Chen", 3),      # Ms. Chen teaches both classes
+        Subject("English", "Mr. Doe", 3),    # Mr. Doe teaches both classes
+        Subject("History", "Ms. Ali", 2),
+    ]
+    timetables = generator.generate(subjects, ["4A", "4B"])
+
+    days_count = len(generator.settings.days)
+    periods_per_day = generator.calculate_periods_per_day(subjects)
+
+    for d in range(days_count):
+        for p in range(periods_per_day):
+            teachers_in_slot = []
+            for class_name in timetables:
+                cell = timetables[class_name][d][p]
+                if cell:
+                    # Cell format: "Subject (Teacher)"
+                    teacher = cell.split(" (")[1].rstrip(")")
+                    teachers_in_slot.append(teacher)
+            assert len(teachers_in_slot) == len(set(teachers_in_slot)), (
+                f"Teacher conflict at day {d}, period {p}: {teachers_in_slot}"
+            )
+
+
+def test_infeasible_input_raises_scheduling_error(generator):
+    """
+    One teacher, more lessons than a single class can absorb, taught across
+    multiple parallel classes → provably infeasible.
+    """
+    subjects = [
+        Subject("Math", "Only Teacher", 5),
+        Subject("English", "Only Teacher", 5),
+        Subject("Science", "Only Teacher", 5),
+    ]
+    # 15 lessons / 5 days = 3 periods per day. With 4 parallel classes and
+    # only one teacher, we'd need the teacher in 4 places at once every slot.
+    with pytest.raises(SchedulingError):
+        generator.generate(subjects, ["4A", "4B", "4C", "4D"])
+
+
+def test_reproducible_output(basic_subjects):
+    """Same inputs must produce the same schedule (seed pinned in solver)."""
     gen_a = TimetableGenerator(ScheduleSettings())
     gen_b = TimetableGenerator(ScheduleSettings())
     assert gen_a.generate(basic_subjects, ["4A"]) == gen_b.generate(basic_subjects, ["4A"])
+
+
+# ---------------------------------------------------------------------------
+# Time arithmetic
+# ---------------------------------------------------------------------------
 
 
 def test_period_times_progress_correctly(generator):
@@ -97,15 +168,10 @@ def test_period_times_progress_correctly(generator):
 
 def test_lunch_break_offsets_following_periods(generator):
     """Period after lunch should start after the full lunch duration."""
-    # Periods are 45 + 10 = 55 mins apart before lunch.
-    # Lunch happens after period index `lunch_period` = 3 (0-indexed).
-    # So period 0, 1, 2 are before lunch.
-    # Period 3 (the 4th) is the first after lunch.
     _, end_of_period_2 = generator.get_period_time(2)
     start_of_period_3, _ = generator.get_period_time(3)
-    # Difference should be lunch_duration (60), not break_duration (10)
     assert end_of_period_2 == "10:35"
-    assert start_of_period_3 == "11:35"
+    assert start_of_period_3 == "11:35"  # 60-min lunch replaces the 10-min break
 
 
 def test_lunch_window_matches_settings(generator):

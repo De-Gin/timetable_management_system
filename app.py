@@ -10,15 +10,21 @@ from __future__ import annotations
 import os
 from typing import List
 
-from flask import Flask, flash, jsonify, redirect, render_template, request, url_for
+from flask import Flask, Response, flash, jsonify, redirect, render_template, request, url_for
 
+from ics_export import build_ics
 from models import ClassGroup, Settings as SettingsModel, Subject, db
-from scheduler import ScheduleSettings, Subject as DomainSubject, TimetableGenerator
+from scheduler import ScheduleSettings, SchedulingError, Subject as DomainSubject, TimetableGenerator
+def create_app(database_uri: str | None = None) -> Flask:
+    """Application factory.
 
-
-def create_app(database_uri: str = "sqlite:///timetable.db") -> Flask:
-    """Application factory."""
+    The database URI can be passed explicitly (useful for tests) or via the
+    ``DATABASE_URL`` environment variable (useful for Docker/production).
+    Falls back to a local SQLite file for development.
+    """
     app = Flask(__name__)
+    if database_uri is None:
+        database_uri = os.environ.get("DATABASE_URL", "sqlite:///timetable.db")
     app.config["SQLALCHEMY_DATABASE_URI"] = database_uri
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
     app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-key-change-me")
@@ -202,7 +208,11 @@ def _register_routes(app: Flask) -> None:
             return render_template("timetable.html", classes_view=None, message="Add at least one class first.")
 
         generator = _build_generator()
-        timetables = generator.generate(subjects, class_names)
+        try:
+            timetables = generator.generate(subjects, class_names)
+        except SchedulingError as exc:
+            return render_template("timetable.html", classes_view=None, message=str(exc))
+
         classes_view = _build_view_data(generator, timetables)
         return render_template(
             "timetable.html",
@@ -210,6 +220,26 @@ def _register_routes(app: Flask) -> None:
             days=generator.settings.days,
         )
 
+    @app.route("/timetable/<string:class_name>.ics")
+    def timetable_ics(class_name):
+        """Download a class's schedule as an iCalendar file."""
+        class_group = ClassGroup.query.filter_by(name=class_name).first_or_404()
+        subjects = _domain_subjects()
+        if not subjects:
+            return "No subjects defined.", 400
+
+        generator = _build_generator()
+        try:
+            timetables = generator.generate(subjects, [class_group.name])
+        except SchedulingError as exc:
+            return str(exc), 400
+
+        ics_data = build_ics(class_group.name, timetables[class_group.name], generator)
+        response = Response(ics_data, content_type="text/calendar; charset=utf-8")
+        response.headers["Content-Disposition"] = (
+            f'attachment; filename="{class_group.name}_timetable.ics"'
+        )
+        return response
     # -- REST API -------------------------------------------------------
 
     @app.route("/api/subjects", methods=["GET", "POST"])
@@ -266,7 +296,10 @@ def _register_routes(app: Flask) -> None:
         if not subjects or not class_names:
             return jsonify({"error": "subjects and classes must both be defined first"}), 400
         generator = _build_generator()
-        return jsonify(generator.generate(subjects, class_names))
+        try:
+            return jsonify(generator.generate(subjects, class_names))
+        except SchedulingError as exc:
+            return jsonify({"error": str(exc)}), 422
 
 
 # Module-level app for `flask run` and WSGI servers.
