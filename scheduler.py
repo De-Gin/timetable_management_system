@@ -2,25 +2,28 @@
 Core scheduling logic for the timetable management system.
 
 The scheduler is modeled as a Constraint Satisfaction Problem (CSP) and
-solved with Google OR-Tools' CP-SAT solver. This gives us hard guarantees
-that the constraints below are respected, or a clear "infeasible" signal
-if no valid schedule exists.
+solved with Google OR-Tools' CP-SAT solver.
 
-Constraints modeled:
-  1. Each subject appears exactly ``lessons_per_week`` times per class per week.
+Each class has its own set of assigned subjects — Class 4A might study
+Math, English, and History while Class 7D studies Math, Biology, and
+Physics. The solver produces a schedule per class that respects the
+following hard constraints:
+
+  1. Each subject appears exactly ``lessons_per_week`` times in every class
+     it is assigned to.
   2. At most one subject per (class, day, period) slot.
   3. A teacher cannot be in two places at once: for any given (day, period),
      across all classes, each teacher can appear at most once.
   4. The same subject may not appear in two consecutive periods within a class.
 
 The module is framework-agnostic (no Flask, no database) so the algorithm
-is easy to test in isolation and could be reused from a CLI or a different
-web framework.
+is easy to test in isolation.
 """
 
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Tuple
@@ -71,9 +74,9 @@ class TimetableGenerator:
     Generates weekly timetables for one or more classes using CP-SAT.
 
     A boolean variable ``x[c, d, p, s] = 1`` iff class ``c`` has subject
-    ``s`` scheduled on day ``d`` in period ``p``. The solver searches for
-    an assignment of these variables that satisfies all the constraints
-    described in the module docstring.
+    ``s`` scheduled on day ``d`` in period ``p``. Variables are only
+    created for (class, subject) pairs where the subject is assigned to
+    that class.
     """
 
     #: Solver time budget in seconds. Practical schedules solve in well under
@@ -87,40 +90,57 @@ class TimetableGenerator:
     # Public API
     # ------------------------------------------------------------------
 
-    def calculate_periods_per_day(self, subjects: List[Subject]) -> int:
-        """How many periods per day are needed to fit all weekly lessons."""
-        if not subjects:
+    def calculate_periods_per_day(
+        self, subjects_by_class: Dict[str, List[Subject]]
+    ) -> int:
+        """
+        How many periods per day are needed to fit the busiest class.
+
+        Classes with fewer lessons will have empty slots at the end of some
+        days — that's expected and represents free time for that cohort.
+        """
+        if not subjects_by_class:
             return 0
-        total = sum(s.lessons_per_week for s in subjects)
-        return math.ceil(total / len(self.settings.days))
+        max_lessons = max(
+            (sum(s.lessons_per_week for s in subjects) for subjects in subjects_by_class.values()),
+            default=0,
+        )
+        if max_lessons == 0:
+            return 0
+        return math.ceil(max_lessons / len(self.settings.days))
 
     def generate(
         self,
-        subjects: List[Subject],
-        class_names: List[str],
+        subjects_by_class: Dict[str, List[Subject]],
     ) -> Dict[str, List[List[str]]]:
         """
-        Build a timetable for each class.
+        Build a timetable for each class based on its assigned subjects.
 
-        Returns a mapping ``class_name -> schedule`` where each schedule is
-        a 2D grid indexed as ``[day_index][period_index]`` and each cell is
-        the formatted subject string (or an empty string for a free slot).
+        Args:
+            subjects_by_class: mapping of ``class_name -> list of subjects``
+                assigned to that class.
+
+        Returns:
+            A mapping ``class_name -> schedule`` where each schedule is a
+            2D grid ``[day_index][period_index]``. Cells are the formatted
+            subject string (or an empty string for a free slot).
 
         Raises:
-            SchedulingError: if no feasible schedule exists for the inputs
-                (typically caused by teacher conflicts that cannot be
-                resolved, e.g. one teacher owning more lessons than the
-                total slots available).
+            SchedulingError: if no feasible schedule exists (typically
+                caused by teacher conflicts that cannot be resolved).
         """
-        if not subjects or not class_names:
+        # Drop classes with no subjects — they don't need a timetable.
+        subjects_by_class = {
+            c: subs for c, subs in subjects_by_class.items() if subs
+        }
+        if not subjects_by_class:
             return {}
 
-        periods_per_day = self.calculate_periods_per_day(subjects)
+        periods_per_day = self.calculate_periods_per_day(subjects_by_class)
         days_count = len(self.settings.days)
 
         model, variables = self._build_model(
-            subjects=subjects,
-            class_names=class_names,
+            subjects_by_class=subjects_by_class,
             days_count=days_count,
             periods_per_day=periods_per_day,
         )
@@ -140,8 +160,7 @@ class TimetableGenerator:
         return self._extract_solution(
             solver=solver,
             variables=variables,
-            subjects=subjects,
-            class_names=class_names,
+            subjects_by_class=subjects_by_class,
             days_count=days_count,
             periods_per_day=periods_per_day,
         )
@@ -176,65 +195,63 @@ class TimetableGenerator:
 
     def _build_model(
         self,
-        subjects: List[Subject],
-        class_names: List[str],
+        subjects_by_class: Dict[str, List[Subject]],
         days_count: int,
         periods_per_day: int,
     ) -> Tuple[cp_model.CpModel, dict]:
         model = cp_model.CpModel()
 
-        subject_names = [s.name for s in subjects]
-        lessons = {s.name: s.lessons_per_week for s in subjects}
-        teachers = {s.name: s.teacher for s in subjects}
-
-        # Decision variables: x[c][d][p][s] ∈ {0, 1}.
+        # Decision variables: x[c][d][p][subject_name] ∈ {0, 1}.
+        # Only created for subjects actually assigned to the class.
         x: dict = {}
-        for c in class_names:
-            x[c] = {}
+        for class_name, class_subjects in subjects_by_class.items():
+            x[class_name] = {}
+            names = [s.name for s in class_subjects]
             for d in range(days_count):
-                x[c][d] = {}
+                x[class_name][d] = {}
                 for p in range(periods_per_day):
-                    x[c][d][p] = {
-                        s: model.NewBoolVar(f"x_{c}_{d}_{p}_{s}") for s in subject_names
+                    x[class_name][d][p] = {
+                        s: model.NewBoolVar(f"x_{class_name}_{d}_{p}_{s}") for s in names
                     }
 
-        # (1) At most one subject in each (class, day, period).
-        for c in class_names:
+        # (1) At most one subject in each (class, day, period) slot.
+        for class_name, class_subjects in subjects_by_class.items():
+            names = [s.name for s in class_subjects]
             for d in range(days_count):
                 for p in range(periods_per_day):
-                    model.Add(sum(x[c][d][p][s] for s in subject_names) <= 1)
+                    model.Add(sum(x[class_name][d][p][s] for s in names) <= 1)
 
-        # (2) Exact weekly lesson counts per class per subject.
-        for c in class_names:
-            for s in subject_names:
+        # (2) Exact weekly lesson counts per class per assigned subject.
+        for class_name, class_subjects in subjects_by_class.items():
+            for subject in class_subjects:
                 total = sum(
-                    x[c][d][p][s]
+                    x[class_name][d][p][subject.name]
                     for d in range(days_count)
                     for p in range(periods_per_day)
                 )
-                model.Add(total == lessons[s])
+                model.Add(total == subject.lessons_per_week)
 
         # (3) No teacher in two places at once.
-        unique_teachers = sorted(set(teachers.values()))
-        for teacher in unique_teachers:
-            subjects_for_teacher = [s for s, t in teachers.items() if t == teacher]
+        # Build a mapping: teacher -> list of (class_name, subject_name) tuples.
+        teacher_slots: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+        for class_name, class_subjects in subjects_by_class.items():
+            for subject in class_subjects:
+                teacher_slots[subject.teacher].append((class_name, subject.name))
+
+        for teacher, slots in teacher_slots.items():
+            if len(slots) < 2:
+                continue  # single assignment can never conflict with itself
             for d in range(days_count):
                 for p in range(periods_per_day):
-                    model.Add(
-                        sum(
-                            x[c][d][p][s]
-                            for c in class_names
-                            for s in subjects_for_teacher
-                        )
-                        <= 1
-                    )
+                    model.Add(sum(x[c][d][p][s] for c, s in slots) <= 1)
 
-        # (4) No same subject in two consecutive periods (within a day).
-        for c in class_names:
+        # (4) No same subject in two consecutive periods within a class.
+        for class_name, class_subjects in subjects_by_class.items():
+            names = [s.name for s in class_subjects]
             for d in range(days_count):
                 for p in range(periods_per_day - 1):
-                    for s in subject_names:
-                        model.Add(x[c][d][p][s] + x[c][d][p + 1][s] <= 1)
+                    for s in names:
+                        model.Add(x[class_name][d][p][s] + x[class_name][d][p + 1][s] <= 1)
 
         return model, x
 
@@ -242,22 +259,19 @@ class TimetableGenerator:
         self,
         solver: cp_model.CpSolver,
         variables: dict,
-        subjects: List[Subject],
-        class_names: List[str],
+        subjects_by_class: Dict[str, List[Subject]],
         days_count: int,
         periods_per_day: int,
     ) -> Dict[str, List[List[str]]]:
-        subject_by_name = {s.name: s for s in subjects}
-        subject_names = [s.name for s in subjects]
-
         timetables: Dict[str, List[List[str]]] = {}
-        for c in class_names:
+        for class_name, class_subjects in subjects_by_class.items():
+            by_name = {s.name: s for s in class_subjects}
             schedule = [["" for _ in range(periods_per_day)] for _ in range(days_count)]
             for d in range(days_count):
                 for p in range(periods_per_day):
-                    for s in subject_names:
-                        if solver.Value(variables[c][d][p][s]) == 1:
-                            schedule[d][p] = str(subject_by_name[s])
+                    for name in by_name:
+                        if solver.Value(variables[class_name][d][p][name]) == 1:
+                            schedule[d][p] = str(by_name[name])
                             break
-            timetables[c] = schedule
+            timetables[class_name] = schedule
         return timetables

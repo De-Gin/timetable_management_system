@@ -15,6 +15,8 @@ from flask import Flask, Response, flash, jsonify, redirect, render_template, re
 from ics_export import build_ics
 from models import ClassGroup, Settings as SettingsModel, Subject, db
 from scheduler import ScheduleSettings, SchedulingError, Subject as DomainSubject, TimetableGenerator
+
+
 def create_app(database_uri: str | None = None) -> Flask:
     """Application factory.
 
@@ -57,19 +59,37 @@ def _build_generator() -> TimetableGenerator:
 
 
 def _domain_subjects() -> List[DomainSubject]:
-    """Convert DB rows to plain domain objects for the scheduler."""
+    """Convert DB rows to plain domain objects (used by the API endpoint)."""
     return [
         DomainSubject(s.name, s.teacher, s.lessons_per_week)
         for s in Subject.query.order_by(Subject.name).all()
     ]
 
 
+def _subjects_by_class() -> dict:
+    """
+    Build a ``class_name -> [DomainSubject]`` mapping from the database.
+
+    Every class row appears in the mapping (even ones with no subjects
+    assigned), so the timetable page can tell the difference between "no
+    classes yet" and "classes exist but nothing is scheduled".
+    """
+    result: dict = {}
+    for c in ClassGroup.query.order_by(ClassGroup.name).all():
+        result[c.name] = [
+            DomainSubject(s.name, s.teacher, s.lessons_per_week)
+            for s in sorted(c.subjects, key=lambda s: s.name)
+        ]
+    return result
+
+
 def _build_view_data(
     generator: TimetableGenerator,
     timetables: dict,
+    subjects_by_class: dict,
 ) -> List[dict]:
     """Pre-shape the timetable into per-class rows the template can render."""
-    periods_per_day = generator.calculate_periods_per_day(_domain_subjects())
+    periods_per_day = generator.calculate_periods_per_day(subjects_by_class)
     day_count = len(generator.settings.days)
     lunch_start, lunch_end = generator.get_lunch_time()
     lunch_after = generator.settings.lunch_period
@@ -126,18 +146,67 @@ def _register_routes(app: Flask) -> None:
             except ValueError:
                 lessons = 0
 
+            class_ids = request.form.getlist("class_ids", type=int)
+
             if not name or not teacher or lessons <= 0:
                 flash("Name, teacher, and a positive lesson count are required.", "error")
             elif Subject.query.filter_by(name=name).first():
                 flash(f"A subject named '{name}' already exists.", "error")
             else:
-                db.session.add(Subject(name=name, teacher=teacher, lessons_per_week=lessons))
+                subject = Subject(name=name, teacher=teacher, lessons_per_week=lessons)
+                if class_ids:
+                    subject.class_groups = ClassGroup.query.filter(
+                        ClassGroup.id.in_(class_ids)
+                    ).all()
+                db.session.add(subject)
                 db.session.commit()
                 flash(f"Added '{name}'.", "success")
             return redirect(url_for("subjects_page"))
 
         subjects = Subject.query.order_by(Subject.name).all()
-        return render_template("subjects.html", subjects=subjects)
+        classes = ClassGroup.query.order_by(ClassGroup.name).all()
+        return render_template("subjects.html", subjects=subjects, classes=classes)
+
+    @app.route("/subjects/<int:subject_id>/edit", methods=["GET", "POST"])
+    def edit_subject(subject_id):
+        subject = Subject.query.get_or_404(subject_id)
+        classes = ClassGroup.query.order_by(ClassGroup.name).all()
+
+        if request.method == "POST":
+            name = request.form.get("name", "").strip()
+            teacher = request.form.get("teacher", "").strip()
+            try:
+                lessons = int(request.form.get("lessons_per_week", "0"))
+            except ValueError:
+                lessons = 0
+            class_ids = request.form.getlist("class_ids", type=int)
+
+            if not name or not teacher or lessons <= 0:
+                flash("Name, teacher, and a positive lesson count are required.", "error")
+                return redirect(url_for("edit_subject", subject_id=subject_id))
+
+            existing = Subject.query.filter_by(name=name).first()
+            if existing and existing.id != subject.id:
+                flash(f"A subject named '{name}' already exists.", "error")
+                return redirect(url_for("edit_subject", subject_id=subject_id))
+
+            subject.name = name
+            subject.teacher = teacher
+            subject.lessons_per_week = lessons
+            subject.class_groups = ClassGroup.query.filter(
+                ClassGroup.id.in_(class_ids)
+            ).all() if class_ids else []
+            db.session.commit()
+            flash(f"Updated '{name}'.", "success")
+            return redirect(url_for("subjects_page"))
+
+        assigned_ids = {c.id for c in subject.class_groups}
+        return render_template(
+            "edit_subject.html",
+            subject=subject,
+            classes=classes,
+            assigned_ids=assigned_ids,
+        )
 
     @app.route("/subjects/<int:subject_id>/delete", methods=["POST"])
     def delete_subject(subject_id):
@@ -199,21 +268,34 @@ def _register_routes(app: Flask) -> None:
 
     @app.route("/timetable")
     def timetable_page():
-        subjects = _domain_subjects()
-        class_names = [c.name for c in ClassGroup.query.order_by(ClassGroup.name).all()]
+        subjects_by_class = _subjects_by_class()
 
-        if not subjects:
-            return render_template("timetable.html", classes_view=None, message="Add some subjects first.")
-        if not class_names:
-            return render_template("timetable.html", classes_view=None, message="Add at least one class first.")
+        if not subjects_by_class:
+            return render_template(
+                "timetable.html",
+                classes_view=None,
+                message="Add at least one class first.",
+            )
+
+        # Filter out classes with no assigned subjects for a nicer message.
+        assigned = {c: subs for c, subs in subjects_by_class.items() if subs}
+        if not assigned:
+            return render_template(
+                "timetable.html",
+                classes_view=None,
+                message=(
+                    "No subjects are assigned to any class yet. "
+                    "Go to Subjects and pick which classes each subject belongs to."
+                ),
+            )
 
         generator = _build_generator()
         try:
-            timetables = generator.generate(subjects, class_names)
+            timetables = generator.generate(assigned)
         except SchedulingError as exc:
             return render_template("timetable.html", classes_view=None, message=str(exc))
 
-        classes_view = _build_view_data(generator, timetables)
+        classes_view = _build_view_data(generator, timetables, assigned)
         return render_template(
             "timetable.html",
             classes_view=classes_view,
@@ -224,13 +306,15 @@ def _register_routes(app: Flask) -> None:
     def timetable_ics(class_name):
         """Download a class's schedule as an iCalendar file."""
         class_group = ClassGroup.query.filter_by(name=class_name).first_or_404()
-        subjects = _domain_subjects()
-        if not subjects:
-            return "No subjects defined.", 400
+        if not class_group.subjects:
+            return f"Class '{class_name}' has no subjects assigned.", 400
+
+        subjects_by_class = _subjects_by_class()
+        assigned = {c: subs for c, subs in subjects_by_class.items() if subs}
 
         generator = _build_generator()
         try:
-            timetables = generator.generate(subjects, [class_group.name])
+            timetables = generator.generate(assigned)
         except SchedulingError as exc:
             return str(exc), 400
 
@@ -240,6 +324,7 @@ def _register_routes(app: Flask) -> None:
             f'attachment; filename="{class_group.name}_timetable.ics"'
         )
         return response
+
     # -- REST API -------------------------------------------------------
 
     @app.route("/api/subjects", methods=["GET", "POST"])
@@ -259,6 +344,13 @@ def _register_routes(app: Flask) -> None:
                 return jsonify({"error": f"subject '{name}' already exists"}), 409
 
             subject = Subject(name=name, teacher=teacher, lessons_per_week=lessons)
+
+            class_ids = data.get("class_ids") or []
+            if class_ids:
+                subject.class_groups = ClassGroup.query.filter(
+                    ClassGroup.id.in_(class_ids)
+                ).all()
+
             db.session.add(subject)
             db.session.commit()
             return jsonify(subject.to_dict()), 201
@@ -291,13 +383,15 @@ def _register_routes(app: Flask) -> None:
 
     @app.route("/api/timetable", methods=["GET"])
     def api_timetable():
-        subjects = _domain_subjects()
-        class_names = [c.name for c in ClassGroup.query.order_by(ClassGroup.name).all()]
-        if not subjects or not class_names:
-            return jsonify({"error": "subjects and classes must both be defined first"}), 400
+        subjects_by_class = _subjects_by_class()
+        assigned = {c: subs for c, subs in subjects_by_class.items() if subs}
+        if not assigned:
+            return jsonify({
+                "error": "no subjects are assigned to any class — assign subjects on the /subjects page"
+            }), 400
         generator = _build_generator()
         try:
-            return jsonify(generator.generate(subjects, class_names))
+            return jsonify(generator.generate(assigned))
         except SchedulingError as exc:
             return jsonify({"error": str(exc)}), 422
 

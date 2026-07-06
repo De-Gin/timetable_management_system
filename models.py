@@ -7,6 +7,17 @@ from flask_sqlalchemy import SQLAlchemy
 db = SQLAlchemy()
 
 
+# Association table for the many-to-many relationship between subjects and
+# classes: one subject can be taught in several classes, and one class can
+# have several subjects. Whether Class 4A has Biology is now data, not a
+# hard-coded assumption.
+subject_class_assignments = db.Table(
+    "subject_class_assignments",
+    db.Column("subject_id", db.Integer, db.ForeignKey("subjects.id", ondelete="CASCADE"), primary_key=True),
+    db.Column("class_id", db.Integer, db.ForeignKey("class_groups.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
 class Subject(db.Model):
     """A subject row, keyed by unique name."""
 
@@ -17,12 +28,20 @@ class Subject(db.Model):
     teacher = db.Column(db.String(80), nullable=False)
     lessons_per_week = db.Column(db.Integer, nullable=False)
 
+    class_groups = db.relationship(
+        "ClassGroup",
+        secondary=subject_class_assignments,
+        back_populates="subjects",
+    )
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,
             "name": self.name,
             "teacher": self.teacher,
             "lessons_per_week": self.lessons_per_week,
+            "class_ids": [c.id for c in self.class_groups],
+            "class_names": [c.name for c in self.class_groups],
         }
 
 
@@ -34,8 +53,18 @@ class ClassGroup(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(80), unique=True, nullable=False)
 
+    subjects = db.relationship(
+        "Subject",
+        secondary=subject_class_assignments,
+        back_populates="class_groups",
+    )
+
     def to_dict(self) -> dict:
-        return {"id": self.id, "name": self.name}
+        return {
+            "id": self.id,
+            "name": self.name,
+            "subject_ids": [s.id for s in self.subjects],
+        }
 
 
 class Settings(db.Model):

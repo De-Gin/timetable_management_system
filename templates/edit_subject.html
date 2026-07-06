@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ subject.name }} · Timetable{% endblock %}
+
+{% block content %}
+<h1>Edit subject</h1>
+<p class="subtitle">
+  <a href="{{ url_for('subjects_page') }}">← Back to subjects</a>
+</p>
+
+<form method="POST" class="card form form--stacked">
+  <div class="form-row">
+    <div class="form__field">
+      <label for="name">Subject name</label>
+      <input type="text" id="name" name="name" value="{{ subject.name }}" required>
+    </div>
+    <div class="form__field">
+      <label for="teacher">Teacher</label>
+      <input type="text" id="teacher" name="teacher" value="{{ subject.teacher }}" required>
+    </div>
+    <div class="form__field form__field--narrow">
+      <label for="lessons">Lessons per week</label>
+      <input type="number" id="lessons" name="lessons_per_week"
+             value="{{ subject.lessons_per_week }}" min="1" max="5" required>
+    </div>
+  </div>
+
+  {% if classes %}
+    <div class="form__field">
+      <label class="form__field-label">Assign to classes</label>
+      <div class="checkbox-grid">
+        {% for c in classes %}
+          <label class="checkbox">
+            <input type="checkbox" name="class_ids" value="{{ c.id }}"
+                   {% if c.id in assigned_ids %}checked{% endif %}>
+            <span>{{ c.name }}</span>
+          </label>
+        {% endfor %}
+      </div>
+      <p class="form__hint">Uncheck all to remove this subject from every timetable.</p>
+    </div>
+  {% else %}
+    <p class="form__hint">No classes exist to assign this subject to.</p>
+  {% endif %}
+
+  <div class="form-actions">
+    <a class="btn" href="{{ url_for('subjects_page') }}">Cancel</a>
+    <button type="submit" class="btn btn--primary">Save changes</button>
+  </div>
+</form>
+{% endblock %}
