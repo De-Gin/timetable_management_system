@@ -4,7 +4,7 @@ Core scheduling logic for the timetable management system.
 The scheduler is modeled as a Constraint Satisfaction Problem (CSP) and
 solved with Google OR-Tools' CP-SAT solver.
 
-Each class has its own set of assigned subjects — Class 4A might study
+Each class has its own set of assigned subjects: Class 4A might study
 Math, English, and History while Class 7D studies Math, Biology, and
 Physics. The solver produces a schedule per class that respects the
 following hard constraints:
@@ -97,7 +97,7 @@ class TimetableGenerator:
         How many periods per day are needed to fit the busiest class.
 
         Classes with fewer lessons will have empty slots at the end of some
-        days — that's expected and represents free time for that cohort.
+        days; that's expected and represents free time for that cohort.
         """
         if not subjects_by_class:
             return 0
@@ -129,7 +129,7 @@ class TimetableGenerator:
             SchedulingError: if no feasible schedule exists (typically
                 caused by teacher conflicts that cannot be resolved).
         """
-        # Drop classes with no subjects — they don't need a timetable.
+        # Drop classes with no subjects, they don't need a timetable.
         subjects_by_class = {
             c: subs for c, subs in subjects_by_class.items() if subs
         }
@@ -147,13 +147,15 @@ class TimetableGenerator:
 
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = self.SOLVER_TIME_LIMIT_SECONDS
-        solver.parameters.random_seed = 42  # reproducible output
+        solver.parameters.random_seed = 42
+        # One worker: CP-SAT's parallel search is not deterministic, even with a fixed seed.
+        solver.parameters.num_workers = 1
         status = solver.Solve(model)
 
         if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
             raise SchedulingError(
                 "No valid timetable exists for the current subjects and classes. "
-                "This usually means a teacher is over-committed — the same teacher "
+                "This usually means a teacher is over-committed: the same teacher "
                 "cannot be in two classrooms at once."
             )
 

@@ -387,7 +387,7 @@ def _register_routes(app: Flask) -> None:
         assigned = {c: subs for c, subs in subjects_by_class.items() if subs}
         if not assigned:
             return jsonify({
-                "error": "no subjects are assigned to any class — assign subjects on the /subjects page"
+                "error": "no subjects are assigned to any class; assign subjects on the /subjects page"
             }), 400
         generator = _build_generator()
         try:
@@ -401,4 +401,4 @@ app = create_app()
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=os.environ.get("FLASK_DEBUG") == "1")

@@ -3,7 +3,7 @@ iCalendar (.ics) export for generated timetables.
 
 Produces an RFC 5545 calendar file that can be imported into Google
 Calendar, Apple Calendar, Outlook, or any other iCal-compatible client.
-Events repeat weekly for a fixed horizon (default: 12 weeks — one term).
+Events repeat weekly for a fixed horizon (default: 12 weeks, about one term).
 """
 
 from __future__ import annotations
